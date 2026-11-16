@@ -106,3 +106,5 @@ plt.legend()
 # n-1th-derivative is chosen by the power, n, of the sub-polynomial
 # in terms of choosing the knots, this is based on whatever logic/reasoning you prefer
 # 
+
+# %%
