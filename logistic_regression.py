@@ -110,8 +110,13 @@ lda.priors_ # p(down) = 0.492, p(up) = 0.508
 
 ## LDA algorithms model the data distribution for each 
 # class and use Bayes' theorem to classify new data points
+# LDA better than logit when classes are well separated; 
+# when small number of obs and dists are close to normal
 
 # Maximises the distance between the means of different classes
 # Minimizes the spread or variance within each individual class
 # Compared to PCA, LDA is *built off* using class labels for optimisation
 # function looks like: (u_1 - u_2)^2 / (s_1^2 - s_2^2) and optimise for max 
+
+
+
