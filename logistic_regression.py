@@ -150,7 +150,7 @@ pred = knn.predict(new_point)
 plt.scatter(x+[new_x],y+[new_y], c=classes+[pred[0]])
 plt.text(x=new_x-1, y=new_y-1.5, s=f"New point\nClass:{pred[0]}")
 
-#%% 
+#%%  KNN setup
 knn = KNeighborsClassifier(n_neighbors=5)
 knn.fit(data, classes)
 pred = knn.predict(new_point)
@@ -172,4 +172,13 @@ for i in range(1,16,2): #note step by 2 for odd numbers
     knn_1.fit(x_train, y_train)
     scores.append(knn_1.score(x_test, y_test))
 plt.plot(range(1,16,2), scores) # Peaks at 4 and 11. Worst at 7.. Looks like a big "M"
+
+#%% Naive bayes classifier
+from sklearn.naive_bayes import GaussianNB
+nb = GaussianNB()
+nb.fit(x_train, y_train)
+
+#%% NB Evaluation
+nb.score(x_test, y_test) # ~ 0.595
+# %%
 
