@@ -119,4 +119,57 @@ lda.priors_ # p(down) = 0.492, p(up) = 0.508
 # function looks like: (u_1 - u_2)^2 / (s_1^2 - s_2^2) and optimise for max 
 
 
+#%% QDA analysis
+qda = QuadraticDiscriminantAnalysis()
+qda.fit(x_train, y_train)
+pd.Series(qda.priors_, index=qda.classes_)
+qda.score(x_test, y_test) # ~0.6
+# classification rule is max likelihood using 
+# z-score for multivariate distributions (mahalanobis distance)
+# difference to LDA --> can handle multiple covariances whereas
+# LDA can only handle one
+
+# %% KNN analysis
+x = [4,5,10,4,3,11,14,8,10,12]
+y= [21,19,24,17,16,25,24,22,21,21]
+classes = [0,0,1,0,0,1,1,0,1,1]
+plt.scatter(x,y, c=classes)
+#%% Zip then split
+from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
+data = list(zip(x,y))
+knn = KNeighborsClassifier(n_neighbors=1)
+# make sure to use odd numbers to have a tiebreaker
+knn.fit(data, classes)
+
+#%% Test
+new_x = 8
+new_y = 21
+new_point = [(new_x, new_y)]
+pred = knn.predict(new_point)
+# to see new point in scatter
+plt.scatter(x+[new_x],y+[new_y], c=classes+[pred[0]])
+plt.text(x=new_x-1, y=new_y-1.5, s=f"New point\nClass:{pred[0]}")
+
+#%% 
+knn = KNeighborsClassifier(n_neighbors=5)
+knn.fit(data, classes)
+pred = knn.predict(new_point)
+print(pred) # ~ prediction changed from class 0 to 1!
+plt.scatter(x+[new_x],y+[new_y], c=classes+[pred[0]])
+plt.text(x=new_x-1, y=new_y-1.5, s=f"New point\nClass:{pred[0]}")
+
+#%% KNN on our actual data
+np.random.seed(1)
+knn_1 = KNeighborsClassifier(n_neighbors = 1)
+knn_1.fit(x_train, y_train)
+knn_1.score(x_test, y_test) # 0.5
+
+#%% KNN on a higher n_neighbours
+np.random.seed(1)
+scores = []
+for i in range(1,16,2): #note step by 2 for odd numbers
+    knn_1 = KNeighborsClassifier(n_neighbors = i)
+    knn_1.fit(x_train, y_train)
+    scores.append(knn_1.score(x_test, y_test))
+plt.plot(range(1,16,2), scores) # Peaks at 4 and 11. Worst at 7.. Looks like a big "M"
 
