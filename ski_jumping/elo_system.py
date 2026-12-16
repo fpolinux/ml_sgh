@@ -36,6 +36,9 @@
        races.csv     one row per competition (id, season, date, venue, hill type)
        results.csv   rank of each jumper in each competition (top 30)
        athletes.csv  FIS code, name, year of birth, nation
+       jumps_detailed.csv  every jump from the official results PDFs
+                     (speed, distance, judges, gate, wind, round points),
+                     built by data_scraper.py
    get_full_results.py can download ranks 31-50 as well.
 
    Unit of analysis
@@ -68,6 +71,14 @@
                     strongly correlated); for Engelberg 20 Dec this is
                     the result of 19 Dec once it is added to the data
    has_same_weekend 1 if there was such a competition
+   r1_pct           1st-round points as a share of the best 1st-round jump
+                    of that competition (e.g. 0.93), exponentially weighted
+                    over his own competitions, half-life 3. Taken from the
+                    jump-by-jump official results PDFs (data/jumps_detailed.csv),
+                    so it covers everyone who jumped (about 47 per competition,
+                    not only the top 30) and shows HOW CLOSE a jumper came,
+                    which a rank does not. Missing competitions leave it
+                    unchanged; a jumper with no jump data yet gets the median.
    last_points      points in his most recent competition
    age              age in years on the competition day
 
@@ -106,7 +117,8 @@
 
 5. CODE
    Requirements: python 3.9+, pandas, numpy, scikit-learn.
-   Run:  python3 engelberg_forecast.py   (from this folder)
+   Run:  python3 data_scraper.py   (rebuilds data/jumps_detailed.csv from the results PDFs)
+         python3 elo_system.py     (from this folder)
 =====================================================================
 """
 
@@ -137,7 +149,7 @@ WC_POINTS = [100, 80, 60, 50, 45, 40, 36, 32, 29, 26, 24, 22, 20, 18, 16,
 
 FEATURES = ["elo", "ewm_fast", "ewm_slow", "large_ewm", "season_avg",
             "venue_avg", "venue_first", "same_weekend", "has_same_weekend",
-            "last_points", "age"]
+            "last_points", "r1_pct", "age"]
 MODELS = ["LASSO", "Logistic", "Forest"]
 
 
@@ -150,7 +162,18 @@ def load_data():
     athletes = pd.read_csv(DATA / "athletes.csv")
     results["points"] = results["rank"].apply(lambda r: WC_POINTS[r - 1] if r <= 30 else 0)
     races = races.sort_values(["date", "raceid"]).reset_index(drop=True)
-    return races, results, athletes
+    return races, results, athletes, load_round1(athletes)
+
+
+def load_round1(athletes):
+    """1st-round points of each jumper as a share of the best 1st-round jump, per competition."""
+    jumps = pd.read_csv(DATA / "jumps_detailed.csv").dropna(subset=["raceid", "name"])
+    r1 = jumps[jumps["round"] == 1].copy()
+    r1["raceid"] = r1["raceid"].astype(int)
+    r1["fiscode"] = r1["name"].str.upper().map(dict(zip(athletes["name"].str.upper(), athletes["fiscode"])))
+    r1 = r1.dropna(subset=["fiscode"])  # jumpers never in a top 30 are not in athletes.csv
+    r1["r1_pct"] = r1["round_pts"] / r1.groupby("raceid")["round_pts"].transform("max")
+    return {rid: dict(zip(g["fiscode"].astype(int), g["r1_pct"])) for rid, g in r1.groupby("raceid")}
 
 
 # ------------------------------------------------------------------
@@ -171,6 +194,7 @@ class JumperState:
         self.season_pts = {}        # season -> list of points
         self.venue_pts = {}         # venue -> list of (date, points)
         self.last_points = 0.0
+        self.r1_pct = None          # weighted 1st-round score share (None = no jump data yet)
         self.started = False
 
     def is_starter(self):
@@ -195,12 +219,16 @@ def snapshot(state, fis, race, born):
         "same_weekend": weekend[-1] if weekend else 0.0,
         "has_same_weekend": 1 if weekend else 0,
         "last_points": state.last_points,
+        "r1_pct": np.nan if state.r1_pct is None else state.r1_pct,
         "age": race["date"].year - born,
     }
 
 
-def update_states(states, race, res):
+def update_states(states, race, res, round1):
     """Update every jumper's state with the result of `race`."""
+    for f, share in round1.get(race["raceid"], {}).items():
+        s = states.setdefault(f, JumperState())
+        s.r1_pct = ewm_update(s.r1_pct, share, HALF_FAST)
     pts = dict(zip(res["fiscode"], res["points"]))
     ranks = dict(zip(res["fiscode"], res["rank"]))
     # Elo: compare every pair of jumpers in the top 30
@@ -232,7 +260,7 @@ def update_states(states, race, res):
         s.last_points = p
 
 
-def build_dataset(races, results, athletes, target):
+def build_dataset(races, results, athletes, round1, target):
     """Training rows for every competition, plus feature rows for the target race."""
     born = dict(zip(athletes["fiscode"], athletes["born"]))
     states, rows = {}, []
@@ -246,11 +274,14 @@ def build_dataset(races, results, athletes, target):
                 row.update(raceid=race["raceid"], season=race["season"], date=race["date"],
                            points=pts.get(f, 0), rank=rk.get(f, 99))
                 rows.append(row)
-        update_states(states, race, res)
+        update_states(states, race, res, round1)
     data = pd.DataFrame(rows)
     data["top5"] = (data["rank"] <= 5).astype(int)
     data = data[data["season"] > races["season"].min()].reset_index(drop=True)  # first season = warm-up
     cand = pd.DataFrame([snapshot(s, f, target, born[f]) for f, s in states.items() if s.is_starter()])
+    fill = data["r1_pct"].median()  # jumpers without jump data yet
+    data["r1_pct"] = data["r1_pct"].fillna(fill)
+    cand["r1_pct"] = cand["r1_pct"].fillna(fill)
     return data, cand
 
 
@@ -362,9 +393,9 @@ def forecast(data, cand, races, athletes):
 
 
 if __name__ == "__main__":
-    races, results, athletes = load_data()
+    races, results, athletes, round1 = load_data()
     target = pd.Series({"date": TARGET_DATE, "season": TARGET_SEASON, "venue": TARGET_VENUE, "hill": "Large"})
-    data, cand = build_dataset(races, results, athletes, target)
+    data, cand = build_dataset(races, results, athletes, round1, target)
     data = add_baseline(data, results, races)
     print(f"Training rows: {len(data)} from {data['raceid'].nunique()} competitions\n")
     evaluate(data)

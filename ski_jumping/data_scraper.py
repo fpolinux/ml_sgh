@@ -22,11 +22,14 @@ JUMP_RE = re.compile(
     r"(?P<j1>\d{1,2}\.[05])\s+(?P<j2>\d{1,2}\.[05])\s+(?P<j3>\d{1,2}\.[05])\s+"
     r"(?P<j4>\d{1,2}\.[05])\s+(?P<j5>\d{1,2}\.[05])\s+"
     r"(?P<style>\d{2}\.\d)\s+"
-    r"[©*]?\s*(?:\d{1,2}\s*[→\->]+\s*)?(?P<gate>\d{1,2})\s+"
+    r"[©*]?\s*(?:\d{1,2}\s*[→\->/]+\s*)?(?P<gate>\d{1,2})\s+"  # "14", "©15/16", "15 -> 14"
     r"(?P<post>.+)"
 )
-R1_RE = re.compile(r"^(?:(?P<rank>\d+)\.?\s+(?P<bib>\d+)\s+)?(?P<name>.+?)\s+(?P<nation>[A-Z]{3})\b")
-MID_RE = re.compile(r"^(?:(?P<rank>\d+)\.\s+)?(?P<bib>\d+)\s+(?P<total>\d+\.\d+)$")
+# Rank and bib may come before the name; KO-format PDFs (Four Hills) mark lucky losers with "*", e.g. "5. *44 KRAFT Stefan AUT"
+R1_RE = re.compile(r"^(?:(?P<rank>\d+)\.?\s+(?:\*\s*)?(?P<bib>\d+)\s+)?(?P<name>.+?)\s+(?P<nation>[A-Z]{3})\b")
+# An athlete line ends "<NSA> <speed> <distance> <distance points>"; a club/date-of-birth line ends with a year instead
+ATHLETE_RE = re.compile(r"\b[A-Z]{3}\s+\d{2,3}\.\d\s+\d{2,3}\.\d\s+-?\d+\.\d$")
+MID_RE = re.compile(r"^(?:(?P<rank>\d+)\.\s+)?(?:\*\s*)?(?P<bib>\d+)\s+(?P<total>\d+\.\d+)$")
 DOB_RE = re.compile(r"\b\d{1,2}\s+(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s+\d{4}\b")
 
 
@@ -106,7 +109,11 @@ def parse_pdf(pdf_path: Path, raceid: int) -> tuple[dict, list[dict]]:
             continue
         pre, post = m.group("pre").strip(), m.group("post").strip()
 
-        is_r2 = bool(DOB_RE.search(pre)) or expect_r2
+        # A line after a "rank bib total" line is a 2nd-round jump only if it is not a new athlete:
+        # jumpers ranked 31-50 have no 2nd round, so the next line is the next athlete's 1st round.
+        is_r2 = bool(DOB_RE.search(pre)) or (expect_r2 and not ATHLETE_RE.search(pre))
+        if is_r2 and not cur:
+            continue  # 2nd-round line whose 1st round was not parsed: never write a row without race/athlete
         if is_r2:
             rnd = 2
             expect_r2 = False
@@ -114,6 +121,7 @@ def parse_pdf(pdf_path: Path, raceid: int) -> tuple[dict, list[dict]]:
             am = R1_RE.match(pre)
             if not am:
                 continue
+            expect_r2 = False
             cur = {
                 "raceid": raceid,
                 "rank": int(am.group("rank")) if am.group("rank") else None,
