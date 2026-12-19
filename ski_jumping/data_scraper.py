@@ -1,5 +1,6 @@
 import re
 import time
+import zlib
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -39,7 +40,13 @@ def get_pdf(raceid: int) -> tuple[Path | None, str | None]:
     if pdf_path.exists():
         return pdf_path, page_url
 
-    r = requests.get(page_url, headers=HEADERS, timeout=20)
+    try:
+        r = requests.get(page_url, headers=HEADERS, timeout=20)
+        r.raise_for_status()
+    except requests.RequestException as e:
+        # FIS blocks scripted downloads on some networks: download the PDF by hand into cache_pdf/
+        print(f"[{raceid}] could not reach FIS ({e.__class__.__name__}); skipping")
+        return None, None
     soup = BeautifulSoup(r.text, "html.parser")
 
     candidates = []
@@ -63,8 +70,12 @@ def get_pdf(raceid: int) -> tuple[Path | None, str | None]:
 
     candidates.sort(key=lambda x: x[0])
     pdf_url = candidates[0][1]
-    resp = requests.get(pdf_url, headers=HEADERS, timeout=25)
-    resp.raise_for_status()
+    try:
+        resp = requests.get(pdf_url, headers=HEADERS, timeout=25)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        print(f"[{raceid}] could not download PDF ({e.__class__.__name__}); skipping")
+        return None, None
     pdf_path.write_bytes(resp.content)
     time.sleep(0.5)
     return pdf_path, pdf_url
@@ -175,7 +186,138 @@ def parse_pdf(pdf_path: Path, raceid: int) -> tuple[dict, list[dict]]:
     return hill, jumps
 
 
+# ------------------------------------------------------------------
+# Adding new competitions from hand-downloaded PDFs
+# ------------------------------------------------------------------
+# FIS blocks scripted access on some networks, so new races can be added by saving
+# the official results PDF in cache_pdf/. Name it <raceid>.pdf, where raceid is the
+# number after "raceid=" in the FIS results page URL. Any PDF in cache_pdf/ whose
+# competition is not yet in races.csv is read here and appended to races.csv,
+# results.csv (top 30) and athletes.csv. Races already in races.csv are never changed.
+MONTHS = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
+DATE_RE = re.compile(r"\b(?:MON|TUE|WED|THU|FRI|SAT|SUN)\s+(\d{1,2})\s+(" + "|".join(MONTHS) + r")\s+(\d{4})\b")
+VENUE_RE = re.compile(r"^([A-Z][A-Za-z\-. ']+?(?: \([A-Z]{3}\))?)$")
+VENUE_ALIASES = {"Tauplitz-Bad Mitterndorf (AUT)": "Kulm (AUT)"}  # PDF name -> name used in races.csv
+NEW_FISCODE_BASE = 9_000_000  # made-up codes for jumpers who are not in athletes.csv yet
+
+
+def read_header(pdf_path: Path) -> dict:
+    """Date, venue and hill type from the first page; raises ValueError if it is not a men's individual result."""
+    with pdfplumber.open(pdf_path) as pdf:
+        head = (pdf.pages[0].extract_text() or "").splitlines()[:12]
+    top = " ".join(head)
+    bad = re.search(r"\b(Qualification|QUALIFICATION|Training|TRAINING|Trial Round|Team|TEAM|Women|WOMEN|Ladies|Start List|START LIST|Mixed)\b",
+                    " ".join(head[:7]))
+    if bad:
+        raise ValueError(f"looks like a {bad.group(1)} PDF, not men's individual competition results")
+    if "Men" not in top:
+        raise ValueError("not a men's competition")
+    d = DATE_RE.search(top)
+    # the venue is the line right below the "... World Cup Competition SUN 29 NOV 2026" line
+    i = next((k for k, line in enumerate(head) if DATE_RE.search(line)), None)
+    m = VENUE_RE.match(head[i + 1].strip()) if i is not None and i + 1 < len(head) else None
+    venue = m.group(1) if m else None
+    hill = re.search(r"\b(Normal|Large|Flying)\b", top)
+    if not (d and venue and hill):
+        raise ValueError("could not read date / venue / hill type from page 1")
+    date = pd.Timestamp(int(d.group(3)), MONTHS.index(d.group(2)) + 1, int(d.group(1)))
+    return {"date": date, "venue": venue, "hill": hill.group(1),
+            "season": date.year + 1 if date.month >= 7 else date.year}
+
+
+def birth_years(pdf_path: Path) -> dict:
+    """NAME -> birth year, read from the club / date-of-birth line under each athlete."""
+    with pdfplumber.open(pdf_path) as pdf:
+        lines = [l.strip() for p in pdf.pages for l in (p.extract_text() or "").splitlines()]
+    out = {}
+    for i, line in enumerate(lines[:-1]):
+        m = R1_RE.match(line)
+        dob = DOB_RE.search(lines[i + 1])
+        if m and m.group("rank") and dob:
+            out[m.group("name").strip().upper()] = int(dob.group(0)[-4:])
+    return out
+
+
+def new_fiscode(name: str, taken: set) -> int:
+    code = NEW_FISCODE_BASE + zlib.crc32(name.upper().encode()) % 1_000_000
+    while code in taken:
+        code += 1
+    return code
+
+
+def add_new_races_from_cache() -> int:
+    races = pd.read_csv(DATA / "races.csv")
+    results = pd.read_csv(DATA / "results.csv")
+    athletes = pd.read_csv(DATA / "athletes.csv")
+    known = set(races["raceid"])
+    venues = set(races["venue"])
+    seen = set(zip(pd.to_datetime(races["date"]), races["venue"]))
+    by_name = dict(zip(athletes["name"].str.upper(), athletes["fiscode"]))
+    added, todo = [], []
+    for pdf_path in sorted(CACHE.glob("*.pdf"), key=lambda p: p.name.lower()):
+        if pdf_path.stem.isdigit() and int(pdf_path.stem) in known:
+            continue
+        try:
+            todo.append((read_header(pdf_path), pdf_path))
+        except Exception as e:
+            print(f"[{pdf_path.name}] skipped: {e}")
+    for head, pdf_path in sorted(todo, key=lambda t: (t[0]["date"], t[1].name)):  # append in date order
+        stem = pdf_path.stem
+        v = VENUE_ALIASES.get(head["venue"], head["venue"])
+        if v not in venues:  # e.g. "Lake Placid" in the PDF vs "Lake Placid (USA)" in races.csv
+            v = next((x for x in venues if x.split(" (")[0] == v.split(" (")[0]), v)
+        head["venue"] = v
+        if (head["date"], head["venue"]) in seen:
+            continue  # same competition already in races.csv (e.g. saved twice under two names)
+        if stem.isdigit():
+            rid = int(stem)
+        else:  # no raceid in the file name: use the date, which is unique for men's individual WC events
+            rid = int(head["date"].strftime("%Y%m%d"))
+            while rid in known:
+                rid += 1
+            new_path = CACHE / f"{rid}.pdf"
+            pdf_path.rename(new_path)
+            print(f"[{pdf_path.name}] no raceid in file name, renamed to {new_path.name}")
+            pdf_path = new_path
+        _, jumps = parse_pdf(pdf_path, rid)
+        top = {}
+        for j in jumps:
+            if j["round"] == 1 and j["rank"] is not None and j["rank"] <= 30:
+                top.setdefault(j["name"].upper(), (j["rank"], j["name"], j["nation"]))
+        if len(top) < 25:
+            print(f"[{pdf_path.name}] skipped: only {len(top)} ranked jumpers parsed, check the PDF")
+            continue
+        born = birth_years(pdf_path)
+        new_rows = []
+        for key, (rank, name, nation) in sorted(top.items(), key=lambda kv: kv[1][0]):
+            if key not in by_name:
+                code = new_fiscode(name, set(by_name.values()))
+                by_name[key] = code
+                year = born.get(key)
+                if year is None:
+                    year = 2000
+                    print(f"   warning: no birth year found for {name}, using 2000")
+                athletes = pd.concat([athletes, pd.DataFrame([{"fiscode": code, "name": name, "born": year, "nation": nation}])])
+                print(f"   new athlete {name} ({nation}) -> fiscode {code}")
+            new_rows.append({"raceid": rid, "rank": rank, "fiscode": by_name[key]})
+        results = pd.concat([results, pd.DataFrame(new_rows)], ignore_index=True)
+        races = pd.concat([races, pd.DataFrame([{**head, "date": head["date"].strftime("%Y-%m-%d"), "raceid": rid}])[races.columns]],
+                          ignore_index=True)
+        known.add(rid)
+        seen.add((head["date"], head["venue"]))
+        added.append(rid)
+        print(f"[{pdf_path.name}] added race {rid}: {head['date'].date()} {head['venue']} {head['hill']} hill, "
+              f"winner {new_rows[0]['fiscode']} ({min(top.values())[1]})")
+    if added:
+        races.to_csv(DATA / "races.csv", index=False)
+        results.to_csv(DATA / "results.csv", index=False)
+        athletes.to_csv(DATA / "athletes.csv", index=False)
+    print(f"{len(added)} new race(s) added from cache_pdf/")
+    return len(added)
+
+
 if __name__ == "__main__":
+    add_new_races_from_cache()
     races = pd.read_csv(DATA / "races.csv")
     all_hills, all_jumps = [], []
     looper = [r for r in races["raceid"]]
