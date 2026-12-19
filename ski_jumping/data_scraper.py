@@ -1,3 +1,4 @@
+from __future__ import annotations
 import re
 import time
 from pathlib import Path
@@ -8,6 +9,7 @@ import pdfplumber
 import requests
 from bs4 import BeautifulSoup
 import tqdm as tqdm
+
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
