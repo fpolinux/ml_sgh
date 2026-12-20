@@ -19,78 +19,47 @@
    5. Maximilian ORTNER (AUT)
 
 4. METHOD
-   Data
-   ----
-   Official FIS results (fis-ski.com) for every men's individual World Cup
-   competition from 2022/23 up to the latest completed competition, top 30
-   of each race (everyone who scored World Cup points). Sources:
-       season calendar  https://www.fis-ski.com/DB/ski-jumping/calendar-results.html
-                        ?eventselection=results&seasoncode=<season>&categorycode=WC&gendercode=M&sectorcode=JP
-       one competition  https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&raceid=<raceid>
-   Any row of data/results.csv can be checked by opening the second link
-   with its raceid. Cleaning: qualifications and team events removed;
-   raceid 6931 (Vikersund, 17 Mar 2024) removed because it is a combined
-   ranking (winner on 689.2 points) from the same weekend as raceid 6929,
-   not a separate competition; venue names unified.
-       races.csv     one row per competition (id, season, date, venue, hill type)
-       results.csv   rank of each jumper in each competition (top 30)
-       athletes.csv  FIS code, name, year of birth, nation
-   get_full_results.py can download ranks 31-50 as well.
+   Data: official FIS results for every men's individual World Cup
+   competition from 2022/23 to 19 Dec 2026 (top 30 per race), from
+   https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&raceid=<raceid>
+   Qualifications and team events removed; raceid 6931 (Vikersund,
+   17 Mar 2024) removed as a combined ranking, not a real competition.
+   Files: data/races.csv, data/results.csv, data/athletes.csv.
 
-   Unit of analysis
-   ----------------
-   One row = one jumper before one competition. All features are built
-   by walking through the competitions in date order and using ONLY
-   results from earlier competitions, so there is no look-ahead.
-   A jumper is included only if he scored World Cup points in at least
-   one of his previous 6 competitions ("realistic starters"); otherwise
-   retired or injured jumpers would enter as fake 0-point rows.
+   Each row is one jumper before one competition, built only from
+   earlier results (no look-ahead). Only jumpers who scored points in
+   at least 1 of their last 6 competitions are included.
 
-   Features
-   --------
-   elo              Elo-style skill rating. After every competition each
-                    pair of scoring jumpers is compared: beating a strong
-                    jumper raises the rating more than beating a weak one.
-                    A missed competition leaves the rating unchanged
-                    (unlike an average, where it would count as 0).
-   ewm_fast         exponentially weighted mean of World Cup points,
-                    half-life 3 competitions (recent form)
-   ewm_slow         same with half-life 10 competitions (longer-term level)
-   large_ewm        exponentially weighted points on large hills only
-                    (Engelberg is a large hill, HS140)
-   season_avg       mean points per competition so far this season
-   venue_avg        mean points at this venue on earlier visits;
-                    jumpers new to the venue get their ewm_slow instead,
-   venue_first      ... and this flag = 1
-   same_weekend     points scored at the SAME venue in the previous
-                    3 days (back-to-back competitions on one hill are
-                    strongly correlated); for Engelberg 20 Dec this is
-                    the result of 19 Dec once it is added to the data
-   has_same_weekend 1 if there was such a competition
-   last_points      points in his most recent competition
-   age              age in years on the competition day
+   Features:
+     elo              Elo skill rating from head-to-head results
+     ewm_fast/slow    weighted mean points, half-life 3 / 10 races
+     large_ewm        weighted mean points on large hills (Engelberg HS140)
+     season_avg       mean points this season
+     venue_avg        mean points at this venue (venue_first = 1 if new)
+     same_weekend     points at the same venue in the last 3 days
+                      (here: Engelberg 19 Dec, has_same_weekend flag)
+     last_points      points in the most recent competition
+     age              age on the competition day
 
-   Models used
-   ----------------------------
-   A. LASSO regression (LassoCV) on World Cup points. The L1 penalty
-      sets useless features to exactly 0 (feature selection).
-   B. Logistic regression (LogisticRegressionCV) on "finished top 5",
-      ranked by predicted probability. This matches what we are graded on.
-   C. Random forest regression on World Cup points: captures non-linear
-      effects and interactions (e.g. good form AND good at this venue).
-   D. Ensemble: average of the rank each jumper gets in A, B and C.
-   Final model: LASSO (A). It had the best validation score of the four
-   (2.85 / 10 vs 2.58 for the baseline over 40 test competitions; the
-   95% interval of the gain is about -0.05 to +0.60, so the improvement
-   is likely but not certain). B, C and D are kept in the output for
-   comparison. Note that
-   choosing the best of four on the same test seasons makes its test
-   score slightly optimistic.
-   Features are standardised with a StandardScaler fitted on training
-   data only. Penalties for A and B are chosen with 5-fold forward-
-   chaining cross validation grouped by competition (each fold trains
-   only on earlier competitions), so no competition leaks into its own
-   training fold. All random parts use random_state=42.
+     A. LASSO regression (LassoCV) on World Cup points. The L1 penalty
+    sets useless features to exactly 0 (feature selection).
+    B. Logistic regression (LogisticRegressionCV) on "finished top 5",
+    ranked by predicted probability. This matches what we are graded on.
+    C. Random forest regression on World Cup points: captures non-linear
+    effects and interactions (e.g. good form AND good at this venue).
+    D. Ensemble: average of the rank each jumper gets in A, B and C.
+    Final model: LASSO (A). It had the best validation score of the four
+    (2.85 / 10 vs 2.58 for the baseline over 40 test competitions; the
+    95% interval of the gain is about -0.05 to +0.60, so the improvement
+    is likely but not certain). B, C and D are kept in the output for
+    comparison. Note that
+    choosing the best of four on the same test seasons makes its test
+    score slightly optimistic.
+    Features are standardised with a StandardScaler fitted on training
+    data only. Penalties for A and B are chosen with 5-fold forward-
+    chaining cross validation grouped by competition (each fold trains
+    only on earlier competitions), so no competition leaks into its own
+    training fold. All random parts use random_state=42.
 
    Validation
    ----------
