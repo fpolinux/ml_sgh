@@ -124,7 +124,7 @@ from sklearn.linear_model import LassoCV, LogisticRegressionCV
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.preprocessing import StandardScaler
 
-warnings.filterwarnings("ignore")  # silence version-specific sklearn/scipy notices
+warnings.filterwarnings("ignore")  
 
 DATA = Path(__file__).resolve().parent / "data"
 TARGET_VENUE = "Engelberg (SUI)"
@@ -145,9 +145,7 @@ FEATURES = ["elo", "ewm_fast", "ewm_slow", "large_ewm", "season_avg",
 MODELS = ["LASSO", "Logistic", "Forest"]
 
 
-# ------------------------------------------------------------------
 # 1. Load data
-# ------------------------------------------------------------------
 def load_data():
     races = pd.read_csv(DATA / "races.csv", parse_dates=["date"])
     results = pd.read_csv(DATA / "results.csv")
@@ -157,9 +155,8 @@ def load_data():
     return races, results, athletes
 
 
-# ------------------------------------------------------------------
+
 # 2. Feature engineering: walk through competitions in date order
-# ------------------------------------------------------------------
 def ewm_update(old, x, half_life):
     """Exponentially weighted mean: the newest value gets weight a, the history 1-a."""
     a = 1 - 0.5 ** (1 / half_life)
@@ -171,9 +168,9 @@ class JumperState:
     def __init__(self):
         self.elo = ELO_START
         self.ewm_fast = self.ewm_slow = self.large_ewm = None
-        self.scored_flags = []      # 1/0 for every competition since his first score
-        self.season_pts = {}        # season -> list of points
-        self.venue_pts = {}         # venue -> list of (date, points)
+        self.scored_flags = []      
+        self.season_pts = {}       
+        self.venue_pts = {}         
         self.last_points = 0.0
         self.started = False
 
@@ -268,9 +265,8 @@ def add_baseline(data, results, races):
     return data.merge(long, on=["raceid", "fiscode"], how="left").fillna({"form_last5": 0})
 
 
-# ------------------------------------------------------------------
+
 # 3. Models
-# ------------------------------------------------------------------
 def time_splits(train, n_splits=5):
     """Forward-chaining CV folds grouped by competition."""
     order = train.sort_values(["date", "raceid"])["raceid"].drop_duplicates().to_numpy()
@@ -341,14 +337,12 @@ def evaluate(data):
     print("  Standardised coefficients and random forest importance:")
     print(f"    {'feature':17s} {'LASSO':>7s} {'Logistic':>9s} {'Forest':>7s}")
     for i, f in enumerate(FEATURES):
-        print(f"    {f:17s} {models['LASSO'].coef_[i]:7.2f} {models['Logistic'].coef_[0][i]:9.2f} "
-              f"{models['Forest'].feature_importances_[i]:7.3f}")
+        print(f"\n  LASSO alpha (CV) {models['LASSO'].alpha_:.4f} | Logistic C (CV) {np.ravel(models['Logistic'].C_)[0]:.4f}")
     return scores
 
 
-# ------------------------------------------------------------------
+
 # 4. Forecast Engelberg
-# ------------------------------------------------------------------
 def forecast(data, cand, races, athletes):
     scaler, models = fit_models(data)
     pred = predict(scaler, models, cand, pd.Series(0, index=cand.index))

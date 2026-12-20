@@ -5,19 +5,18 @@
 =====================================================================
 
 1. TEAM NICKNAME
-   <<TEAM NICKNAME HERE>>
+   GeogYan
 
 2. TEAM MEMBERS
-   <<Name 1>>
-   <<Name 2>>
+   George Cui
+   Narayan Shastri
 
 3. FORECAST (top 5, Engelberg, 20 Dec 2026)
-   Printed at the end of this script and pasted here once final.
-   1. <<to be filled>>
-   2. <<to be filled>>
-   3. <<to be filled>>
-   4. <<to be filled>>
-   5. <<to be filled>>
+  1. NIKAIDO Ren (JPN)
+  2. LINDVIK Marius (NOR)
+  3. EMBACHER Stephan (AUT)
+  4. KOBAYASHI Ryoyu (JPN)
+  5. ORTNER Maximilian (AUT)
 
 4. METHOD
    Data
